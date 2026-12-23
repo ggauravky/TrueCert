@@ -6,9 +6,10 @@ TrueCert is a production-ready full-stack SaaS application for secure digital ce
 
 - JWT-based issuer authentication
 - Certificate creation with unique certificate IDs
-- SHA-256 tamper detection signature
+- Keyed (HMAC-SHA256) tamper detection signature
 - QR generation mapped to public verification URLs
-- PDF generation and Cloudinary upload
+- Drag-and-drop certificate studio with reusable templates
+- PDF generation, stored privately in Cloudinary
 - Public verify route with revocation and expiry handling
 - Scan analytics with device/browser/location metadata
 - Screenshot-resistance helpers (dynamic watermark, right-click and shortcut hardening, protected viewer)
@@ -17,8 +18,8 @@ TrueCert is a production-ready full-stack SaaS application for secure digital ce
 ## Tech Stack
 
 - Frontend: React, Vite, Tailwind CSS, React Router DOM, Axios, Framer Motion, Recharts, React Icons, React Share
-- Backend: Node.js, Express.js, Mongoose
-- Database: MongoDB Atlas
+- Backend: Node.js, Express.js, node-postgres (`pg`)
+- Database: Neon Postgres
 - Storage: Cloudinary
 - Deploy: Vercel (frontend), Render (backend)
 
@@ -41,8 +42,16 @@ Use [backend/.env.example](backend/.env.example).
 
 ```env
 PORT=5000
-MONGODB_URI=
+# Neon pooled connection (host contains "-pooler"), used by the API
+DATABASE_URL=
+# Neon direct connection, used by migrations
+DATABASE_URL_UNPOOLED=
+# Disposable Neon branch, used only by `npm test`
+TEST_DATABASE_URL=
+# At least 32 random characters each. Changing CERT_SIGNING_SECRET makes every issued certificate look tampered.
 JWT_SECRET=
+CERT_SIGNING_SECRET=
+# Cloudinary. Leave empty in development to store files in backend/.storage instead.
 CLOUDINARY_CLOUD_NAME=
 CLOUDINARY_API_KEY=
 CLOUDINARY_API_SECRET=
@@ -74,6 +83,14 @@ npm install
 
 - Create backend `.env` from `backend/.env.example`
 - Create frontend `.env` from `frontend/.env.example`
+- Without Cloudinary keys, development stores files in `backend/.storage`
+
+Create or update the database tables (safe to run again; only new files in `backend/db/migrations` are applied):
+
+```bash
+cd backend
+npm run migrate
+```
 
 ### 3. Run Backend
 
@@ -112,21 +129,25 @@ Base URL: `/api`
 
 ### Certificates
 
+- `POST /certificates/prepare`
+  - auth: Bearer token
+  - body: `certificateId` (optional)
+  - response: `certificateId`, `verificationUrl`, `qrDataUrl`, so the studio can draw the real ID and QR
+
 - `POST /certificates`
   - auth: Bearer token
   - content-type: `multipart/form-data`
   - fields:
-    - `candidateName`
-    - `certificateTitle`
-    - `courseName`
-    - `issueDate`
-    - `expiryDate` (optional)
-    - `issuerName`
-    - `grade` (optional)
-    - `description` (optional)
-    - `logo` file (optional)
-    - `signature` file (optional)
-  - creates certificate, generates QR/PDF, uploads media to Cloudinary
+    - `candidateName`, `courseName`, `issueDate` (`YYYY-MM-DD`)
+    - `certificateId`, `certificateTitle`, `issuerName`, `expiryDate`, `grade`, `description` (optional)
+    - `templateId`, `templateName` (optional)
+    - `generatedImage` file: the certificate drawn in the studio (optional)
+    - `logo`, `signature` files: used by the built-in layout when there is no `generatedImage` (optional)
+  - creates the certificate and stores its PDF
+
+- `GET /certificates/templates`, `GET /certificates/templates/:templateId`, `POST /certificates/templates`
+  - auth: Bearer token
+  - lists, loads and saves studio templates; embedded images are moved to storage
 
 - `GET /certificates`
   - auth: Bearer token
@@ -156,7 +177,7 @@ Base URL: `/api`
 
 - `GET /verify/:certificateId`
   - public route
-  - logs scan metadata and returns verification payload
+  - logs scan metadata (once per `sessionId`) and returns verification payload
   - returns:
     - certificate fields
     - `verification.isAuthentic`
@@ -165,7 +186,10 @@ Base URL: `/api`
 - `GET /verify/:certificateId/pdf?token=<signed>&sessionId=<optional>`
   - public route with signed short-lived token
   - validates token type, certificate match, token freshness, and optional session binding
-  - redirects to certificate PDF URL if valid
+  - streams the certificate PDF if valid
+
+- `GET /verify/:certificateId/qr`
+  - public route, returns the verification QR as PNG
 
 ### Analytics
 
@@ -184,8 +208,9 @@ Base URL: `/api`
 - endpoint-level limiters for auth, issue, and verify flows
 - JWT auth middleware
 - bcrypt password hashing
-- SHA-256 certificate hash signature check
-- NoSQL-style request sanitization middleware for body/query/params
+- HMAC-SHA256 certificate signature check, keyed with `CERT_SIGNING_SECRET`
+- parameterized SQL and input validation on every write
+- private file storage; PDFs are only served through the API
 - signed short-lived PDF access tokens with optional session binding
 - uploaded image binary signature verification (PNG/JPEG/WEBP)
 - CORS allowlist from `FRONTEND_URL`
@@ -208,14 +233,16 @@ Base URL: `/api`
 - Add production env vars in Render dashboard
 - Ensure `FRONTEND_URL` equals deployed Vercel domain
 
-### MongoDB Atlas
+### Neon Postgres
 
-- Add production connection string to `MONGODB_URI`
-- Whitelist Render outbound IPs or allow broader access with strong auth
+- Set `DATABASE_URL` to the pooled connection string
+- Run `npm run migrate` from `backend` with `DATABASE_URL_UNPOOLED` set before deploying code that needs new tables
 
 ### Cloudinary
 
-- Use secure credentials and HTTPS-only URLs
+- Copy the cloud name, API key and API secret from the Cloudinary console
+- Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and `CLOUDINARY_API_SECRET`
+- Files go in the `truecert/` folder as `authenticated` raw assets, so their Cloudinary URLs do not open without a signature
 
 ## Build Validation
 
@@ -227,4 +254,5 @@ npm run build
 
 cd ../backend
 npm run check
+npm test   # needs TEST_DATABASE_URL
 ```

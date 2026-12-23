@@ -24,7 +24,11 @@ import { useAuth } from '../context/AuthContext'
 const A4_WIDTH = 1123
 const A4_HEIGHT = 794
 const GRID_SIZE = 20
-const CANVAS_CUSTOM_PROPS = ['truecertType', 'placeholderKey', 'assetRole', 'assetKey', 'isLocked']
+const MAX_ASSET_BYTES = 5 * 1024 * 1024
+const UPLOAD_TIMEOUT_MS = 60000
+const LOCK_PROPS = ['lockMovementX', 'lockMovementY', 'lockScalingX', 'lockScalingY', 'lockRotation']
+// Fabric only serializes its own properties unless these are passed to toObject().
+const CANVAS_CUSTOM_PROPS = ['truecertType', 'placeholderKey', 'assetRole', 'isLocked', 'hasControls', ...LOCK_PROPS]
 const REQUIRED_FIELD_KEYS = ['candidateName', 'courseName', 'issueDate', 'issuerName']
 const REQUIRED_FIELD_LABELS = {
   candidateName: 'Candidate Name',
@@ -51,7 +55,7 @@ const FONT_OPTIONS = [
   'Courier New',
 ]
 
-const TEXT_OBJECT_TYPES = new Set(['textbox', 'text', 'i-text'])
+const TEXT_OBJECT_TYPES = new Set(['textbox', 'text', 'itext'])
 
 const initialFormState = {
   templateName: 'Default Internship Template',
@@ -109,6 +113,7 @@ const formatIssueDate = (value) => {
     year: 'numeric',
     month: 'long',
     day: 'numeric',
+    timeZone: 'UTC',
   })
 }
 
@@ -120,104 +125,17 @@ const toDataUrl = (file) =>
     reader.readAsDataURL(file)
   })
 
-const cloneFabricObject = (object) =>
-  new Promise((resolve, reject) => {
-    try {
-      if (typeof object.clone !== 'function') {
-        reject(new Error('Selected object cannot be duplicated.'))
-        return
-      }
+const loadFabricImageFromUrl = (fabricLib, url) =>
+  fabricLib.FabricImage.fromURL(url, { crossOrigin: 'anonymous' })
 
-      if (object.clone.length >= 1) {
-        object.clone((cloned) => {
-          resolve(cloned)
-        })
-        return
-      }
-
-      const maybePromise = object.clone()
-      if (maybePromise?.then) {
-        maybePromise.then(resolve).catch(reject)
-        return
-      }
-
-      resolve(maybePromise)
-    } catch (error) {
-      reject(error)
-    }
-  })
-
-const loadFabricImageFromUrl = async (fabricLib, url) => {
-  if (fabricLib?.Image?.fromURL) {
-    return new Promise((resolve, reject) => {
-      fabricLib.Image.fromURL(
-        url,
-        (image) => {
-          if (!image) {
-            reject(new Error('Fabric image instance was not created.'))
-            return
-          }
-
-          resolve(image)
-        },
-        {
-          crossOrigin: 'anonymous',
-        },
-      )
-    })
+const loadCanvasFromJson = async (canvas, json) => {
+  if (!isTemplateJsonShapeValid(json)) {
+    throw new Error('Template JSON is invalid.')
   }
 
-  if (fabricLib?.FabricImage?.fromURL) {
-    return fabricLib.FabricImage.fromURL(url, {
-      crossOrigin: 'anonymous',
-    })
-  }
-
-  throw new Error('Image loader is not available in current Fabric version.')
+  await canvas.loadFromJSON(json)
+  canvas.renderAll()
 }
-
-const loadCanvasFromJson = (canvas, json) =>
-  new Promise((resolve, reject) => {
-    if (!isTemplateJsonShapeValid(json)) {
-      reject(new Error('Template JSON is invalid.'))
-      return
-    }
-
-    let settled = false
-
-    const done = () => {
-      if (settled) {
-        return
-      }
-      settled = true
-      canvas.renderAll()
-      resolve()
-    }
-
-    const fail = (error) => {
-      if (settled) {
-        return
-      }
-      settled = true
-      reject(error)
-    }
-
-    const reviver = (_, object) => {
-      if (object?.type === 'image' && typeof object.set === 'function') {
-        object.set('crossOrigin', 'anonymous')
-      }
-    }
-
-    try {
-      const maybePromise = canvas.loadFromJSON(json, done, reviver)
-
-      if (maybePromise?.then) {
-        maybePromise.then(done).catch(fail)
-      }
-    } catch (error) {
-      fail(error)
-    }
-  })
 
 const buildSelectionState = (object) => ({
   type: object?.type || '',
@@ -261,6 +179,13 @@ const getAssetMaxDimensions = (role) => {
     }
   }
 
+  if (role === 'logo') {
+    return {
+      maxWidth: 110,
+      maxHeight: 110,
+    }
+  }
+
   return {
     maxWidth: 220,
     maxHeight: 220,
@@ -271,11 +196,11 @@ const seedStarterCanvas = (canvas, fabricLib) => {
   const heading = new fabricLib.Textbox('CERTIFICATE OF COMPLETION', {
     ...getDefaultPlacement(),
     top: 120,
-    width: 760,
+    width: 900,
     textAlign: 'center',
     fontFamily: 'Times New Roman',
     fontWeight: '700',
-    fontSize: 58,
+    fontSize: 50,
     fill: '#0f172a',
     editable: true,
   })
@@ -355,15 +280,19 @@ const seedStarterCanvas = (canvas, fabricLib) => {
   certificateId.placeholderKey = PLACEHOLDER_VALUES.certificate_id
 
   const signatureLine = new fabricLib.Line([0, 0, 230, 0], {
-    left: 760,
+    left: 610,
     top: 670,
+    originX: 'left',
+    originY: 'top',
     stroke: '#334155',
     strokeWidth: 2,
   })
 
   const signatureLabel = new fabricLib.Textbox('Authorized Signature', {
-    left: 760,
-    top: 694,
+    left: 610,
+    top: 684,
+    originX: 'left',
+    originY: 'top',
     width: 230,
     textAlign: 'center',
     fontFamily: 'Verdana',
@@ -406,6 +335,8 @@ const seedStarterCanvas = (canvas, fabricLib) => {
   const border = new fabricLib.Rect({
     left: 26,
     top: 26,
+    originX: 'left',
+    originY: 'top',
     width: A4_WIDTH - 52,
     height: A4_HEIGHT - 52,
     fill: 'transparent',
@@ -439,13 +370,6 @@ const CreateCertificatePage = () => {
   const [createdCertificate, setCreatedCertificate] = useState(null)
   const [templates, setTemplates] = useState([])
   const [selectedTemplateId, setSelectedTemplateId] = useState('')
-  const [assetFilesByRole, setAssetFilesByRole] = useState({
-    logo: null,
-    signature: null,
-    seal: null,
-    watermark: null,
-    backgroundImage: null,
-  })
   const [selectedState, setSelectedState] = useState(null)
   const [snapToGrid, setSnapToGrid] = useState(true)
   const [toasts, setToasts] = useState([])
@@ -468,7 +392,6 @@ const CreateCertificatePage = () => {
     generate: 0,
     asset: 0,
   })
-  const qrAbortControllerRef = useRef(null)
   const snapToGridRef = useRef(snapToGrid)
   const toastTimeoutsRef = useRef([])
 
@@ -631,6 +554,8 @@ const CreateCertificatePage = () => {
       const border = new fabricLib.Rect({
         left: 28,
         top: 28,
+        originX: 'left',
+        originY: 'top',
         width: A4_WIDTH - 56,
         height: A4_HEIGHT - 56,
         fill: 'transparent',
@@ -721,7 +646,7 @@ const CreateCertificatePage = () => {
   const resetCanvas = () => {
     withCanvas((canvas, fabricLib) => {
       canvas.clear()
-      canvas.setBackgroundColor('#ffffff', canvas.renderAll.bind(canvas))
+      canvas.backgroundColor = '#ffffff'
       seedStarterCanvas(canvas, fabricLib)
       syncSelectedState()
     })
@@ -775,17 +700,18 @@ const CreateCertificatePage = () => {
       return
     }
 
+    if (selectedFile.size > MAX_ASSET_BYTES) {
+      pushToast('error', 'Images must be 5 MB or smaller.')
+      return
+    }
+
     try {
       const dataUrl = await toDataUrl(selectedFile)
 
       const didInsertAsset = await withCanvas(async (canvas, fabricLib) => {
         const image = await loadFabricImageFromUrl(fabricLib, dataUrl)
-        const assetKey = `${role}_${Date.now()}`
 
-        image.set({
-          ...getDefaultPlacement(),
-          crossOrigin: 'anonymous',
-        })
+        image.set(getDefaultPlacement())
 
         const { maxWidth, maxHeight } = getAssetMaxDimensions(role)
         const safeWidth = Number(image.width || 1)
@@ -798,7 +724,7 @@ const CreateCertificatePage = () => {
             opacity: 0.28,
           })
           canvas.add(image)
-          image.moveTo(0)
+          canvas.sendObjectToBack(image)
         } else {
           if (role === 'watermark') {
             image.set({
@@ -809,15 +735,15 @@ const CreateCertificatePage = () => {
 
           if (role === 'signature') {
             image.set({
-              left: A4_WIDTH - 230,
-              top: A4_HEIGHT - 130,
+              left: 725,
+              top: 605,
             })
           }
 
           if (role === 'logo') {
             image.set({
-              left: 150,
-              top: 120,
+              left: 100,
+              top: 110,
             })
           }
 
@@ -826,7 +752,6 @@ const CreateCertificatePage = () => {
 
         image.truecertType = 'image-asset'
         image.assetRole = role
-        image.assetKey = assetKey
 
         canvas.setActiveObject(image)
         canvas.requestRenderAll()
@@ -838,11 +763,6 @@ const CreateCertificatePage = () => {
       if (!didInsertAsset || !isMountedRef.current || !isLatestRequest('asset', requestVersion)) {
         return
       }
-
-      setAssetFilesByRole((previous) => ({
-        ...previous,
-        [role]: selectedFile,
-      }))
 
       pushToast('success', `${role.replaceAll(/([A-Z])/g, ' $1')} image added.`)
     } catch (error) {
@@ -864,7 +784,7 @@ const CreateCertificatePage = () => {
     }
 
     try {
-      const cloned = await cloneFabricObject(object)
+      const cloned = await object.clone(CANVAS_CUSTOM_PROPS)
       cloned.set({
         left: (object.left || 0) + 20,
         top: (object.top || 0) + 20,
@@ -904,11 +824,9 @@ const CreateCertificatePage = () => {
 
       const nextLocked = !(object.isLocked || object.lockMovementX)
       object.isLocked = nextLocked
-      object.lockMovementX = nextLocked
-      object.lockMovementY = nextLocked
-      object.lockScalingX = nextLocked
-      object.lockScalingY = nextLocked
-      object.lockRotation = nextLocked
+      LOCK_PROPS.forEach((prop) => {
+        object[prop] = nextLocked
+      })
       object.hasControls = !nextLocked
 
       canvas.requestRenderAll()
@@ -925,19 +843,19 @@ const CreateCertificatePage = () => {
       }
 
       if (direction === 'front') {
-        canvas.bringToFront(object)
+        canvas.bringObjectToFront(object)
       }
 
       if (direction === 'forward') {
-        canvas.bringForward(object)
+        canvas.bringObjectForward(object)
       }
 
       if (direction === 'backward') {
-        canvas.sendBackwards(object)
+        canvas.sendObjectBackwards(object)
       }
 
       if (direction === 'back') {
-        canvas.sendToBack(object)
+        canvas.sendObjectToBack(object)
       }
 
       canvas.requestRenderAll()
@@ -980,7 +898,7 @@ const CreateCertificatePage = () => {
       throw new Error('Canvas is not ready yet.')
     }
 
-    const templateJson = canvas.toJSON(CANVAS_CUSTOM_PROPS)
+    const templateJson = canvas.toObject(CANVAS_CUSTOM_PROPS)
     if (!isTemplateJsonShapeValid(templateJson)) {
       throw new Error('Canvas JSON is malformed. Reset the layout and try again.')
     }
@@ -1039,7 +957,9 @@ const CreateCertificatePage = () => {
         templateJson,
       }
 
-      const response = await api.post('/certificates/templates', payload)
+      const response = await api.post('/certificates/templates', payload, {
+        timeout: UPLOAD_TIMEOUT_MS,
+      })
       if (!isMountedRef.current || !isLatestRequest('saveTemplate', requestVersion)) {
         return
       }
@@ -1115,34 +1035,7 @@ const CreateCertificatePage = () => {
     }
   }
 
-  const getQrDataUrl = async () => {
-    if (qrAbortControllerRef.current) {
-      qrAbortControllerRef.current.abort()
-    }
-
-    const controller = new AbortController()
-    qrAbortControllerRef.current = controller
-
-    try {
-      const response = await api.get('/certificates/qr-image', {
-        params: {
-          certificateId: formData.certificateId || 'PREVIEW-0001',
-        },
-        responseType: 'blob',
-        signal: controller.signal,
-      })
-
-      const blob = response.data
-      const qrDataUrl = await toDataUrl(blob)
-      return qrDataUrl
-    } finally {
-      if (qrAbortControllerRef.current === controller) {
-        qrAbortControllerRef.current = null
-      }
-    }
-  }
-
-  const renderResolvedCanvasImage = async () => {
+  const renderResolvedCanvasImage = async ({ certificateId, qrDataUrl }) => {
     const canvas = canvasRef.current
     const fabricLib = fabricRef.current
 
@@ -1169,7 +1062,7 @@ const CreateCertificatePage = () => {
         [PLACEHOLDER_VALUES.candidate_name]: formData.candidateName,
         [PLACEHOLDER_VALUES.course_name]: formData.courseName,
         [PLACEHOLDER_VALUES.issue_date]: formatIssueDate(formData.issueDate),
-        [PLACEHOLDER_VALUES.certificate_id]: formData.certificateId || 'AUTO-GENERATED',
+        [PLACEHOLDER_VALUES.certificate_id]: certificateId,
       }
 
       const visitObject = (object) => {
@@ -1184,17 +1077,12 @@ const CreateCertificatePage = () => {
 
       staticCanvas.getObjects().forEach(visitObject)
 
-      const qrTarget = staticCanvas
+      const qrTargets = staticCanvas
         .getObjects()
-        .find(
-          (object) =>
-            object?.placeholderKey === PLACEHOLDER_VALUES.qr_code || object?.truecertType === 'qr-placeholder',
-        )
+        .filter((object) => object.truecertType === 'qr-placeholder')
 
-      if (qrTarget) {
-        const qrDataUrl = await getQrDataUrl()
+      for (const qrTarget of qrTargets) {
         const qrImage = await loadFabricImageFromUrl(fabricLib, qrDataUrl)
-        const bounds = qrTarget.getBoundingRect(true, true)
         const centerPoint = qrTarget.getCenterPoint()
 
         qrImage.set({
@@ -1203,18 +1091,19 @@ const CreateCertificatePage = () => {
           originX: 'center',
           originY: 'center',
           angle: qrTarget.angle || 0,
-          selectable: false,
-          evented: false,
         })
-
-        const ratio = Math.min(
-          (bounds.width - 8) / (qrImage.width || 1),
-          (bounds.height - 8) / (qrImage.height || 1),
+        qrImage.scale(
+          Math.max(
+            Math.min(
+              (qrTarget.getScaledWidth() - 8) / qrImage.width,
+              (qrTarget.getScaledHeight() - 8) / qrImage.height,
+            ),
+            0.05,
+          ),
         )
-        qrImage.scale(Math.max(ratio, 0.05))
 
+        staticCanvas.insertAt(staticCanvas.getObjects().indexOf(qrTarget), qrImage)
         staticCanvas.remove(qrTarget)
-        staticCanvas.add(qrImage)
       }
 
       staticCanvas.renderAll()
@@ -1234,10 +1123,6 @@ const CreateCertificatePage = () => {
       formPayload.append('templateId', selectedTemplateId)
     }
 
-    if (formData.certificateId.trim()) {
-      formPayload.append('certificateId', formData.certificateId.trim())
-    }
-
     if (formData.expiryDate.trim()) {
       formPayload.append('expiryDate', formData.expiryDate)
     }
@@ -1251,41 +1136,18 @@ const CreateCertificatePage = () => {
     }
   }
 
-  const appendAssetFiles = (formPayload) => {
-    if (assetFilesByRole.logo) {
-      formPayload.append('logo', assetFilesByRole.logo)
-    }
-
-    if (assetFilesByRole.signature) {
-      formPayload.append('signature', assetFilesByRole.signature)
-    }
-
-    if (assetFilesByRole.seal) {
-      formPayload.append('seal', assetFilesByRole.seal)
-    }
-
-    if (assetFilesByRole.watermark) {
-      formPayload.append('watermark', assetFilesByRole.watermark)
-    }
-
-    if (assetFilesByRole.backgroundImage) {
-      formPayload.append('backgroundImage', assetFilesByRole.backgroundImage)
-    }
-  }
-
-  const buildCertificateFormPayload = (templateJson, generatedFile) => {
+  const buildCertificateFormPayload = (certificateId, generatedFile) => {
     const formPayload = new FormData()
+    formPayload.append('certificateId', certificateId)
     formPayload.append('candidateName', formData.candidateName)
     formPayload.append('certificateTitle', formData.certificateTitle)
     formPayload.append('courseName', formData.courseName)
     formPayload.append('issueDate', formData.issueDate)
     formPayload.append('issuerName', formData.issuerName)
     formPayload.append('templateName', formData.templateName)
-    formPayload.append('templateJson', JSON.stringify(templateJson))
     formPayload.append('generatedImage', generatedFile)
 
     appendOptionalCertificateFields(formPayload)
-    appendAssetFiles(formPayload)
 
     return formPayload
   }
@@ -1305,18 +1167,19 @@ const CreateCertificatePage = () => {
     }
 
     try {
-      const templateJson = getCanvasTemplateJson()
-      const generatedDataUrl = await renderResolvedCanvasImage()
+      // The ID and QR are part of the certificate image, so they are fixed before it is drawn.
+      const { data: prepared } = await api.post('/certificates/prepare', {
+        certificateId: formData.certificateId.trim(),
+      })
+      const generatedDataUrl = await renderResolvedCanvasImage(prepared)
       const generatedBlob = await fetch(generatedDataUrl).then((response) => response.blob())
       const generatedFile = new File([generatedBlob], `certificate_${Date.now()}.png`, {
         type: 'image/png',
       })
-      const formPayload = buildCertificateFormPayload(templateJson, generatedFile)
+      const formPayload = buildCertificateFormPayload(prepared.certificateId, generatedFile)
 
-      const response = await api.post('/certificates/create', formPayload, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
+      const response = await api.post('/certificates', formPayload, {
+        timeout: UPLOAD_TIMEOUT_MS,
       })
 
       if (!isMountedRef.current || !isLatestRequest('generate', requestVersion)) {
@@ -1330,7 +1193,7 @@ const CreateCertificatePage = () => {
         return
       }
 
-      pushToast('error', error.response?.data?.message || 'Certificate generation failed.')
+      pushToast('error', error.response?.data?.message || error.message || 'Certificate generation failed.')
     } finally {
       if (isMountedRef.current && isLatestRequest('generate', requestVersion)) {
         updateLoading('generate', false)
@@ -1357,8 +1220,7 @@ const CreateCertificatePage = () => {
 
     const initCanvas = async () => {
       try {
-        const fabricModule = await import('fabric')
-        const fabricLib = fabricModule.fabric || fabricModule
+        const fabricLib = await import('fabric')
 
         if (disposed || !canvasElementRef.current) {
           return
@@ -1438,11 +1300,6 @@ const CreateCertificatePage = () => {
       disposed = true
       isMountedRef.current = false
       globalThis.removeEventListener('keydown', onKeyDown)
-
-      if (qrAbortControllerRef.current) {
-        qrAbortControllerRef.current.abort()
-        qrAbortControllerRef.current = null
-      }
 
       toastTimeoutsRef.current.forEach((entry) => clearTimeout(entry.timer))
       toastTimeoutsRef.current = []

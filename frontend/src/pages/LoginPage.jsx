@@ -170,7 +170,7 @@ const LoginPage = () => {
 
         <p className="mt-5 text-sm text-slate-600">
           Need public verification only?{' '}
-          <Link to="/verify/TCX82LM92PQ" className="font-semibold text-brand-700 hover:underline">
+          <Link to="/verify" className="font-semibold text-brand-700 hover:underline">
             Open Verify Page
           </Link>
         </p>

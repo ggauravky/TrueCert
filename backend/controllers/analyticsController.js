@@ -1,93 +1,41 @@
-const Certificate = require('../models/Certificate');
-const ScanLog = require('../models/ScanLog');
+const { query } = require('../config/db');
 const asyncHandler = require('../utils/asyncHandler');
 
-const getCertificateIdsForUser = async (user) => {
-  if (user.role === 'admin') {
-    const allCertificates = await Certificate.find({}, { certificateId: 1, certificateTitle: 1, candidateName: 1 }).lean();
-    return {
-      ids: allCertificates.map((item) => item.certificateId),
-      map: new Map(allCertificates.map((item) => [item.certificateId, item])),
-    };
-  }
-
-  const certificates = await Certificate.find(
-    { createdBy: user._id },
-    { certificateId: 1, certificateTitle: 1, candidateName: 1 },
-  ).lean();
-
-  return {
-    ids: certificates.map((item) => item.certificateId),
-    map: new Map(certificates.map((item) => [item.certificateId, item])),
-  };
-};
+const SCOPED_SCANS = `from scan_logs s
+  join certificates c on c.id = s.certificate_id
+  where ($1 or c.created_by = $2)`;
 
 const getAnalytics = asyncHandler(async (req, res) => {
-  const { ids: certificateIds, map: certificateMap } = await getCertificateIdsForUser(req.user);
+  const scope = [req.user.role === 'admin', req.user.id];
 
-  if (certificateIds.length === 0) {
-    res.json({
-      success: true,
-      analytics: {
-        totalScans: 0,
-        scansPerDay: [],
-        topCertificates: [],
-        recentScans: [],
-      },
-    });
-    return;
-  }
-
-  const matchStage = { certificateId: { $in: certificateIds } };
-
-  const [totalScans, scansPerDay, topCertificatesRaw, recentScans] = await Promise.all([
-    ScanLog.countDocuments(matchStage),
-    ScanLog.aggregate([
-      { $match: matchStage },
-      {
-        $group: {
-          _id: {
-            $dateToString: {
-              format: '%Y-%m-%d',
-              date: '$scannedAt',
-            },
-          },
-          count: { $sum: 1 },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]),
-    ScanLog.aggregate([
-      { $match: matchStage },
-      {
-        $group: {
-          _id: '$certificateId',
-          count: { $sum: 1 },
-        },
-      },
-      { $sort: { count: -1 } },
-      { $limit: 8 },
-    ]),
-    ScanLog.find(matchStage).sort({ scannedAt: -1 }).limit(20).lean(),
+  const [total, perDay, top, recent] = await Promise.all([
+    query(`select count(*)::int as total ${SCOPED_SCANS}`, scope),
+    query(
+      `select to_char(s.scanned_at at time zone 'utc', 'YYYY-MM-DD') as date, count(*)::int as scans
+       ${SCOPED_SCANS} group by 1 order by 1`,
+      scope,
+    ),
+    query(
+      `select c.certificate_id as "certificateId", c.certificate_title as "certificateTitle",
+              c.candidate_name as "candidateName", count(*)::int as scans
+       ${SCOPED_SCANS} group by c.id order by scans desc, c.certificate_id limit 8`,
+      scope,
+    ),
+    query(
+      `select s.id, c.certificate_id as "certificateId", s.ip_address as "ipAddress", s.device, s.browser,
+              s.country, s.city, s.scanned_at as "scannedAt"
+       ${SCOPED_SCANS} order by s.scanned_at desc limit 20`,
+      scope,
+    ),
   ]);
-
-  const topCertificates = topCertificatesRaw.map((item) => {
-    const certificate = certificateMap.get(item._id);
-    return {
-      certificateId: item._id,
-      scans: item.count,
-      certificateTitle: certificate?.certificateTitle || 'Unknown certificate',
-      candidateName: certificate?.candidateName || 'Unknown candidate',
-    };
-  });
 
   res.json({
     success: true,
     analytics: {
-      totalScans,
-      scansPerDay: scansPerDay.map((item) => ({ date: item._id, scans: item.count })),
-      topCertificates,
-      recentScans,
+      totalScans: total.rows[0].total,
+      scansPerDay: perDay.rows,
+      topCertificates: top.rows,
+      recentScans: recent.rows,
     },
   });
 });

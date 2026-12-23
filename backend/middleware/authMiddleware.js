@@ -1,47 +1,41 @@
 const jwt = require('jsonwebtoken');
-const User = require('../models/User');
 
-const protect = async (req, res, next) => {
+const { query } = require('../config/db');
+const asyncHandler = require('../utils/asyncHandler');
+const HttpError = require('../utils/httpError');
+const { UUID_PATTERN } = require('../utils/validate');
+
+const protect = asyncHandler(async (req, res, next) => {
   const authorizationHeader = req.headers.authorization || '';
   const token = authorizationHeader.startsWith('Bearer ') ? authorizationHeader.split(' ')[1] : null;
 
   if (!token) {
-    res.status(401);
-    next(new Error('Not authorized. Token missing.'));
-    return;
+    throw new HttpError(401, 'Not authorized. Token missing.');
   }
 
+  let decoded;
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.id).select('-password');
-
-    if (!user) {
-      res.status(401);
-      next(new Error('Not authorized. User not found.'));
-      return;
-    }
-
-    req.user = user;
-    next();
+    decoded = jwt.verify(token, process.env.JWT_SECRET);
   } catch (error) {
-    const authError = new Error('Not authorized. Invalid token.');
-    authError.cause = error;
-    res.status(401);
-    next(authError);
-  }
-};
-
-const authorizeRoles = (...roles) => (req, res, next) => {
-  if (!req.user || !roles.includes(req.user.role)) {
-    res.status(403);
-    next(new Error('Forbidden. Insufficient role access.'));
-    return;
+    throw new HttpError(401, 'Not authorized. Invalid token.', { cause: error });
   }
 
+  // Rejects PDF access tokens (same secret, no user id) and tokens from before the Postgres move.
+  if (!UUID_PATTERN.test(decoded.id)) {
+    throw new HttpError(401, 'Not authorized. Invalid token.');
+  }
+
+  const { rows } = await query(
+    'select id, name, email, role, organization, created_at from users where id = $1',
+    [decoded.id],
+  );
+
+  if (rows.length === 0) {
+    throw new HttpError(401, 'Not authorized. User not found.');
+  }
+
+  req.user = rows[0];
   next();
-};
+});
 
-module.exports = {
-  protect,
-  authorizeRoles,
-};
+module.exports = { protect };

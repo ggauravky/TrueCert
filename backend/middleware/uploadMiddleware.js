@@ -1,5 +1,7 @@
 const multer = require('multer');
 
+const HttpError = require('../utils/httpError');
+
 const storage = multer.memoryStorage();
 
 const allowedMimeTypes = new Set([
@@ -15,13 +17,14 @@ const fileFilter = (req, file, cb) => {
     return;
   }
 
-  cb(new Error('Only PNG, JPG, JPEG, and WEBP image files are allowed.'), false);
+  cb(new HttpError(400, 'Only PNG, JPG, JPEG, and WEBP image files are allowed.'), false);
 };
 
 const upload = multer({
   storage,
   limits: {
-    fileSize: 5 * 1024 * 1024,
+    // A full-size canvas export with a photo background is far larger than a logo.
+    fileSize: 15 * 1024 * 1024,
   },
   fileFilter,
 });
@@ -43,7 +46,7 @@ const isWebp = (buffer) => {
   return riff && webp;
 };
 
-const matchesSignature = (file) => {
+const hasImageSignature = (file) => {
   if (!file?.buffer || file.buffer.length < 12) {
     return false;
   }
@@ -68,9 +71,8 @@ const validateUploadedImages = (req, res, next) => {
 
   for (const files of fileGroups) {
     for (const file of files) {
-      if (!matchesSignature(file)) {
-        res.status(400);
-        next(new Error('Uploaded file content does not match the declared image format.'));
+      if (!hasImageSignature(file)) {
+        next(new HttpError(400, 'Uploaded file content does not match the declared image format.'));
         return;
       }
     }
@@ -82,4 +84,5 @@ const validateUploadedImages = (req, res, next) => {
 module.exports = {
   upload,
   validateUploadedImages,
+  hasImageSignature,
 };

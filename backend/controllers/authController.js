@@ -1,98 +1,78 @@
+const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const User = require('../models/User');
+
+const { query } = require('../config/db');
 const asyncHandler = require('../utils/asyncHandler');
+const HttpError = require('../utils/httpError');
+const { readText } = require('../utils/validate');
 
-const generateToken = (userId) =>
-  jwt.sign(
-    {
-      id: userId,
-    },
-    process.env.JWT_SECRET,
-    {
-      expiresIn: '7d',
-    },
-  );
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const BCRYPT_MAX_BYTES = 72;
 
-const sanitizeUser = (user) => ({
-  id: user._id,
+const generateToken = (userId) => jwt.sign({ id: userId }, process.env.JWT_SECRET, { expiresIn: '7d' });
+
+const toPublicUser = (user) => ({
+  id: user.id,
   name: user.name,
   email: user.email,
   role: user.role,
   organization: user.organization,
-  createdAt: user.createdAt,
+  createdAt: user.created_at,
 });
 
 const register = asyncHandler(async (req, res) => {
-  const { name, email, password, organization } = req.body;
+  const name = readText(req.body?.name, 'Name', { required: true, min: 2, max: 100 });
+  const email = readText(req.body?.email, 'Email', { required: true, max: 254 }).toLowerCase();
+  const organization = readText(req.body?.organization, 'Organization', { required: true, max: 140 });
+  const password = req.body?.password;
 
-  if (!name || !email || !password || !organization) {
-    res.status(400);
-    throw new Error('Name, email, password, and organization are required.');
+  if (!EMAIL_PATTERN.test(email)) {
+    throw new HttpError(400, 'Email must be a valid email address.');
   }
 
-  if (password.length < 8) {
-    res.status(400);
-    throw new Error('Password must be at least 8 characters long.');
+  if (typeof password !== 'string' || password.length < 8) {
+    throw new HttpError(400, 'Password must be at least 8 characters long.');
   }
 
-  const existingUser = await User.findOne({ email: email.toLowerCase() });
-  if (existingUser) {
-    res.status(409);
-    throw new Error('User already exists with this email.');
+  if (Buffer.byteLength(password) > BCRYPT_MAX_BYTES) {
+    throw new HttpError(400, 'Password is too long.');
   }
 
-  const user = await User.create({
-    name,
-    email,
-    password,
-    organization,
-    role: 'issuer',
-  });
+  const passwordHash = await bcrypt.hash(password, 10);
+  const { rows } = await query(
+    `insert into users (name, email, password_hash, organization)
+     values ($1, $2, $3, $4)
+     on conflict (email) do nothing
+     returning *`,
+    [name, email, passwordHash, organization],
+  );
 
-  const token = generateToken(user._id);
+  if (rows.length === 0) {
+    throw new HttpError(409, 'User already exists with this email.');
+  }
 
-  res.status(201).json({
-    success: true,
-    token,
-    user: sanitizeUser(user),
-  });
+  res.status(201).json({ success: true, token: generateToken(rows[0].id), user: toPublicUser(rows[0]) });
 });
 
 const login = asyncHandler(async (req, res) => {
-  const { email, password } = req.body;
+  const { email, password } = req.body || {};
 
-  if (!email || !password) {
-    res.status(400);
-    throw new Error('Email and password are required.');
+  if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
+    throw new HttpError(400, 'Email and password are required.');
   }
 
-  const user = await User.findOne({ email: email.toLowerCase() }).select('+password');
+  const { rows } = await query('select * from users where email = $1', [email.trim().toLowerCase()]);
+  const user = rows[0];
 
-  if (!user) {
-    res.status(401);
-    throw new Error('Invalid credentials.');
+  if (!user || !(await bcrypt.compare(password, user.password_hash))) {
+    throw new HttpError(401, 'Invalid credentials.');
   }
 
-  const passwordMatch = await user.matchPassword(password);
-  if (!passwordMatch) {
-    res.status(401);
-    throw new Error('Invalid credentials.');
-  }
-
-  const token = generateToken(user._id);
-
-  res.json({
-    success: true,
-    token,
-    user: sanitizeUser(user),
-  });
+  res.json({ success: true, token: generateToken(user.id), user: toPublicUser(user) });
 });
 
 const me = asyncHandler(async (req, res) => {
-  res.json({
-    success: true,
-    user: sanitizeUser(req.user),
-  });
+  res.json({ success: true, user: toPublicUser(req.user) });
 });
 
 module.exports = {

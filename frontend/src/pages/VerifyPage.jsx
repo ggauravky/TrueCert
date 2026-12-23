@@ -122,12 +122,17 @@ const VerifyPage = () => {
     return (
       <div className="mx-auto mt-10 max-w-4xl px-4">
         <p className="rounded-xl bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>
+        <Link to="/verify" className="mt-4 inline-block text-sm font-semibold text-brand-700 hover:underline">
+          Check another certificate ID
+        </Link>
       </div>
     )
   }
 
   const certificate = payload?.certificate
   const verification = payload?.verification
+  const verificationTone =
+    verification?.isAuthentic && certificate?.effectiveStatus === 'active' ? 'text-emerald-700' : 'text-rose-700'
   const canRevealData = revealed && !isSecurityLocked
 
   const handleDownloadPdf = async () => {
@@ -256,7 +261,7 @@ const VerifyPage = () => {
               <p className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700">
                 <FaShieldAlt className="text-brand-700" /> Hash Verification
               </p>
-              <p className={`mt-2 text-base font-bold ${verification.isAuthentic ? 'text-emerald-700' : 'text-rose-700'}`}>
+              <p className={`mt-2 text-base font-bold ${verificationTone}`}>
                 {verification.message}
               </p>
             </div>

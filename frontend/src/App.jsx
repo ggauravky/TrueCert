@@ -6,6 +6,7 @@ import LoginPage from './pages/LoginPage.jsx'
 import DashboardPage from './pages/DashboardPage.jsx'
 import CreateCertificateStudioPage from './pages/CreateCertificateStudioPage.jsx'
 import CertificatesPage from './pages/CertificatesPage.jsx'
+import VerifyLookupPage from './pages/VerifyLookupPage.jsx'
 import VerifyPage from './pages/VerifyPage.jsx'
 import AnalyticsPage from './pages/AnalyticsPage.jsx'
 import ProtectedPdfViewerPage from './pages/ProtectedPdfViewerPage.jsx'
@@ -15,6 +16,7 @@ function App() {
     <Routes>
       <Route path="/" element={<LandingPage />} />
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/verify" element={<VerifyLookupPage />} />
       <Route path="/verify/:id" element={<VerifyPage />} />
       <Route path="/verify/:id/pdf" element={<ProtectedPdfViewerPage />} />
 

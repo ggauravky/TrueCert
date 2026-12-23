@@ -87,10 +87,10 @@ const LandingPage = () => {
 
         <div className="flex items-center gap-3">
           <Link
-            to="/verify/TCX82LM92PQ"
+            to="/verify"
             className="hidden rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 md:inline-flex"
           >
-            View Demo Verify
+            Verify a Certificate
           </Link>
           <Link
             to={isAuthenticated ? '/dashboard' : '/login'}
@@ -132,10 +132,10 @@ const LandingPage = () => {
                   Start Issuing Certificates
                 </Link>
                 <Link
-                  to="/verify/TCX82LM92PQ"
+                  to="/verify"
                   className="rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
                 >
-                  Verify Public Certificate
+                  Verify a Certificate
                 </Link>
               </div>
             </div>
@@ -242,10 +242,10 @@ const LandingPage = () => {
               {isAuthenticated ? 'Open Issuer Dashboard' : 'Get Started'}
             </Link>
             <Link
-              to="/verify/TCX82LM92PQ"
+              to="/verify"
               className="rounded-xl border border-slate-600 px-5 py-3 text-sm font-semibold text-slate-100 transition hover:bg-slate-800"
             >
-              View Verification Demo
+              Verify a Certificate
             </Link>
           </div>
         </section>

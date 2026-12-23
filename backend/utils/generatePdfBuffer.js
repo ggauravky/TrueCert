@@ -2,6 +2,7 @@ const { PDFDocument, StandardFonts, degrees, rgb } = require('pdf-lib');
 
 const PAGE_WIDTH = 841.89;
 const PAGE_HEIGHT = 595.28;
+const CANVAS_FOOTER_HEIGHT = 22;
 
 const COLORS = {
   white: rgb(1, 1, 1),
@@ -28,6 +29,7 @@ const formatDate = (date) => {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
+    timeZone: 'UTC',
   });
 };
 
@@ -731,9 +733,9 @@ const generateCertificatePdfBuffer = async ({
         page,
         image: canvasImage,
         x: 0,
-        y: 0,
+        y: CANVAS_FOOTER_HEIGHT,
         maxWidth: PAGE_WIDTH,
-        maxHeight: PAGE_HEIGHT,
+        maxHeight: PAGE_HEIGHT - CANVAS_FOOTER_HEIGHT,
       });
 
       const verificationLine = `Verify: ${getDisplayVerificationLink(verificationUrl, certificate.certificateId)}`;
@@ -743,7 +745,7 @@ const generateCertificatePdfBuffer = async ({
         x: 0,
         y: 0,
         width: PAGE_WIDTH,
-        height: 22,
+        height: CANVAS_FOOTER_HEIGHT,
         color: COLORS.navy,
         opacity: 0.9,
       });
